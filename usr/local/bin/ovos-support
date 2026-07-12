@@ -37,6 +37,24 @@ mkdir -p "$package_dir"
 # Audio setup logs: Prompt user for inclusion and copy relevant log files if selected.
 echo -e "\n${CYAN}Audio Setup Logs:${RESET}"
 read -p "Include audio setup logs? (yes/y/no):" include_audio
+
+# Redact secrets from every text file in the package: JSON credential-ish
+# values (key/token/password/secret/api_key), wifi PSKs, MAC addresses,
+# and lat/lon config values. Best-effort defense in depth — the user is
+# still prompted before anything leaves the machine.
+redact_dir() {
+    local dir="$1"
+    find "$dir" -type f | while read -r f; do
+        grep -Iq . "$f" || continue  # skip binary files (JSON/conf/logs are text)
+        sed -i -E \
+            -e 's/("[^"]*(key|token|password|secret)[^"]*"[[:space:]]*:[[:space:]]*")[^"]*(")/\1REDACTED\3/Ig' \
+            -e 's/(psk|passwd|password|wpa_passphrase)=[^[:space:]]+/\1=REDACTED/Ig' \
+            -e 's/([0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5})/xx:xx:xx:xx:xx:xx/g' \
+            -e 's/("(latitude|longitude)"[[:space:]]*:[[:space:]]*)-?[0-9.]+/\1 0.0/Ig' \
+            "$f"
+    done
+}
+
 if [[ "$include_audio" == "yes" || "$include_audio" == "y" ]]; then
     echo -e "    ${CYAN}Including audio setup logs...${RESET}"
     # Copy audio setup logs to the troubleshooting package
@@ -52,7 +70,6 @@ read -p "Include OVOS logs? (yes/y/no):" include_ovos
 if [[ "$include_ovos" == "yes" || "$include_ovos" == "y" ]]; then
     echo -e "    ${CYAN}Including OVOS logs...${RESET}"
     # Copy OVOS-related logs to the troubleshooting package
-    # TODO - add a redact step to remove logs and location, regex?
     copy_data "$HOME/.local/state/mycroft/" "$package_dir/mycroft_logs/"
     ls "$package_dir/mycroft_logs/"
 fi
@@ -63,7 +80,6 @@ read -p "Include mycroft.conf files? (yes/y/no):" include_mycroft_conf
 if [[ "$include_mycroft_conf" == "yes" || "$include_mycroft_conf" == "y" ]]; then
     echo -e "    ${CYAN}Including mycroft.conf files...${RESET}"
     # Copy Mycroft configuration files to the troubleshooting package
-    # TODO - add a redact step to optionally remove location, jq?
     copy_data "/etc/mycroft/mycroft.conf" "$package_dir/mycroft.conf_system"
     copy_data "$HOME/.config/mycroft/mycroft.conf" "$package_dir/mycroft.conf_user"
 fi
@@ -91,12 +107,22 @@ fi
 # Final message indicating the troubleshooting package has been created.
 echo -e "\n${GREEN}Troubleshooting package has been created in $package_dir.${RESET}"
 
+echo -e "${CYAN}Redacting secrets (keys, passwords, MACs, location)...${RESET}"
+redact_dir "$package_dir"
+
 # Create a tar.gz archive of the troubleshooting package
 file_path="$package_dir.tar.gz"
 tar -czf "$file_path" -C "$package_dir" .
 echo -e "${GREEN}Package has been tarred and saved as $file_path${RESET}"
 
-# TODO prompt before upload, in case user wants to inspect data before continuing
+# Explicit consent before anything leaves the machine
+echo -e "\n${YELLOW}The package will be uploaded to https://temp.sh — a PUBLIC file host.${RESET}"
+echo -e "${YELLOW}Anyone with the link can download it. Inspect it first at: $file_path${RESET}"
+read -p "Upload now? (yes/y/no):" do_upload
+if [[ "$do_upload" != "yes" && "$do_upload" != "y" ]]; then
+    echo -e "${GREEN}Not uploading. Share $file_path through a channel you trust.${RESET}"
+    exit 0
+fi
 
 # URL for file upload
 url="https://temp.sh/upload"
